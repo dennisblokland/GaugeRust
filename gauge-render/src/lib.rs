@@ -13,6 +13,7 @@ pub mod canvas;
 pub mod color;
 mod composite;
 pub mod custom;
+mod dirty;
 pub mod expression;
 pub mod format;
 pub mod gauges;
@@ -27,6 +28,7 @@ pub use color::Rgba;
 pub use composite::IRect;
 pub use custom::{CustomGauge, ElementRenderer};
 pub use custom::{Damage, FrameState};
+pub use dirty::DirtyTiles;
 pub use model::{CustomGaugeDefinition, Element};
 
 /// Named channel values (`Rpm`, `OilTemp`, calculated channels, ...).

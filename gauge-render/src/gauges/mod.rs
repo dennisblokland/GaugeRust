@@ -30,6 +30,7 @@ pub use turboxs::TurboXsGauge;
 use crate::canvas::{rect, Canvas, Paint, Sprite};
 use crate::color::Rgba;
 use crate::custom::CustomGauge;
+use crate::dirty::DirtyTiles;
 
 /// Blur sigma shared by the built-in gauges' glow effects.
 pub(crate) const SHADOW_BLUR: f32 = 15.0;
@@ -46,6 +47,8 @@ pub struct GaugeBase {
 	inactive: Rgba,
 	/// Cleared when colours change so the static background is redrawn.
 	pub static_cache_valid: bool,
+	/// What the previous frame drew over the background (see [`draw_gauge`]).
+	redraw: Redraw,
 }
 
 impl GaugeBase {
@@ -60,6 +63,7 @@ impl GaugeBase {
 			active,
 			inactive: dim(active),
 			static_cache_valid: false,
+			redraw: Redraw::default(),
 		}
 	}
 
@@ -103,10 +107,35 @@ pub(crate) fn rounded_label(v: f32) -> String {
 }
 
 /// A built-in gauge screen.
+///
+/// Most gauges draw an opaque full-frame background (cached as a sprite) and
+/// then their moving parts over it. Those implement [`Gauge::background`] and
+/// [`Gauge::draw_foreground`] and get partial redraw from [`Screen::draw`]:
+/// each frame only the areas the foreground covered last frame and covers now
+/// are restored and uploaded. Others override [`Gauge::draw`] and are
+/// repainted in full.
 pub trait Gauge {
 	fn base(&self) -> &GaugeBase;
 	fn base_mut(&mut self) -> &mut GaugeBase;
-	fn draw(&mut self, canvas: &mut Canvas);
+
+	/// The static background, rebuilt here when it is stale. For partial
+	/// redraw it must be opaque and cover the whole frame, and nothing outside
+	/// [`Gauge::draw_foreground`] may draw over it.
+	fn background(&mut self) -> Option<&Sprite> {
+		None
+	}
+
+	/// Everything drawn over [`Gauge::background`], through the canvas's
+	/// drawing calls (not `pixmap_mut`), so damage tracking sees it.
+	fn draw_foreground(&mut self, _canvas: &mut Canvas) {}
+
+	/// Draws a complete frame.
+	fn draw(&mut self, canvas: &mut Canvas) {
+		if let Some(bg) = self.background() {
+			canvas.draw_sprite(bg);
+		}
+		self.draw_foreground(canvas);
+	}
 
 	fn set_value(&mut self, v: f32) {
 		self.base_mut().value = v;
@@ -134,30 +163,39 @@ pub enum Screen {
 }
 
 impl Screen {
-	/// Draws the screen and returns what changed. Built-in gauges always
-	/// report the full frame; custom gauges report only repainted regions.
+	/// Draws the screen and returns what changed: only the repainted regions
+	/// for custom gauges and built-in gauges with partial redraw, otherwise
+	/// the full frame.
 	pub fn draw(&mut self, canvas: &mut Canvas) -> crate::Damage {
 		match self {
-			Screen::Builtin { gauge, .. } => gauge.draw(canvas),
-			Screen::Grid(g) => g.draw(canvas),
-			Screen::Custom(g) => return g.draw(canvas),
-			Screen::Failed(message) => draw_failed(canvas, message),
+			Screen::Builtin { gauge, .. } => draw_gauge(gauge.as_mut(), canvas),
+			Screen::Grid(g) => draw_gauge(g.as_mut(), canvas),
+			Screen::Custom(g) => g.draw(canvas),
+			Screen::Failed(message) => {
+				draw_failed(canvas, message);
+				crate::Damage::full(canvas.width(), canvas.height())
+			}
 		}
-		crate::Damage::full(canvas.width(), canvas.height())
 	}
 
-	/// Repaints `r` on the next draw, for areas an overlay drew over. Built-in
-	/// gauges repaint everything anyway.
+	/// Repaints `r` on the next draw, for areas an overlay drew over.
 	pub fn add_damage(&mut self, r: crate::IRect) {
-		if let Screen::Custom(g) = self {
-			g.add_damage(r);
+		match self {
+			Screen::Builtin { gauge, .. } => gauge.base_mut().redraw.extra.push(r),
+			Screen::Grid(g) => g.base_mut().redraw.extra.push(r),
+			Screen::Custom(g) => g.add_damage(r),
+			Screen::Failed(_) => {}
 		}
 	}
 
-	/// Forces a full repaint on the next draw (call when switching to this screen).
+	/// Forces a full repaint on the next draw (call when switching to this
+	/// screen, or after something else drew on the canvas).
 	pub fn invalidate(&mut self) {
-		if let Screen::Custom(g) = self {
-			g.invalidate();
+		match self {
+			Screen::Builtin { gauge, .. } => gauge.base_mut().redraw.valid = false,
+			Screen::Grid(g) => g.base_mut().redraw.valid = false,
+			Screen::Custom(g) => g.invalidate(),
+			Screen::Failed(_) => {}
 		}
 	}
 
@@ -189,6 +227,68 @@ impl Screen {
 			Screen::Custom(_) | Screen::Failed(_) => {}
 		}
 	}
+}
+
+/// Partial-redraw state of a built-in gauge, kept between frames.
+#[derive(Clone, Debug, Default)]
+struct Redraw {
+	/// The canvas holds the previous frame of this gauge: its background
+	/// everywhere except under `foreground` and `extra`.
+	valid: bool,
+	/// Tiles the previous frame's foreground drew into.
+	foreground: Option<DirtyTiles>,
+	/// Areas something else drew over (overlays), to restore as well.
+	extra: Vec<crate::IRect>,
+}
+
+/// Draws a built-in gauge, redrawing only what moved when it can.
+///
+/// Outside the tiles its foreground touched last frame (and the overlay
+/// areas), the canvas still shows the gauge's background. So copying the
+/// background back into just those tiles and drawing the foreground again
+/// gives the same pixels as a full draw, without copying and uploading the
+/// whole 640×480 frame.
+fn draw_gauge(gauge: &mut dyn Gauge, canvas: &mut Canvas) -> crate::Damage {
+	let (w, h) = (canvas.width(), canvas.height());
+	let full = || crate::Damage::full(w, h);
+	let mut redraw = std::mem::take(&mut gauge.base_mut().redraw);
+	// Rebuilding the background (new colours) changes it everywhere.
+	let rebuilt = !gauge.base().static_cache_valid;
+	let Some(bg) = gauge.background().filter(|bg| bg.covers_frame(w, h)) else {
+		gauge.draw(canvas);
+		// Stays invalid: the next frame repaints in full as well.
+		gauge.base_mut().redraw = Redraw::default();
+		return full();
+	};
+	let previous = redraw.foreground.take().filter(|t| redraw.valid && !rebuilt && t.fits(w, h));
+	let restore = previous.map(|mut tiles| {
+		for &r in &redraw.extra {
+			tiles.add(r);
+		}
+		tiles
+	});
+	match &restore {
+		Some(tiles) => {
+			for r in tiles.rects() {
+				canvas.restore_from(bg, r);
+			}
+		}
+		None => canvas.draw_sprite(bg),
+	}
+
+	canvas.track_damage();
+	gauge.draw_foreground(canvas);
+	let drawn = canvas.take_damage().unwrap_or_else(|| DirtyTiles::new(w, h));
+
+	let damage = match restore {
+		Some(mut tiles) => {
+			tiles.add_all(&drawn);
+			crate::Damage { rects: tiles.rects() }
+		}
+		None => full(),
+	};
+	gauge.base_mut().redraw = Redraw { valid: true, foreground: Some(drawn), extra: Vec::new() };
+	damage
 }
 
 /// Segment `i` of a horizontal segmented bar at (`x`, `y`), with a 2 px gap on each side.
@@ -264,4 +364,80 @@ pub fn build_screens(
 			}
 		})
 		.collect()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::IRect;
+
+	/// Partial redraw must give exactly the frames a full repaint gives, with
+	/// an overlay drawn over the gauge after every frame (like the FPS counter).
+	#[test]
+	fn partial_redraw_matches_full_repaint() {
+		let (w, h) = (640, 480);
+		let overlay = IRect { x0: 8, y0: 4, x1: 120, y1: 30 };
+		for t in GaugeType::ALL {
+			if t == GaugeType::Custom {
+				continue;
+			}
+			let config = GaugeConfig {
+				gauge_type: t,
+				data_source: "Rpm".into(),
+				min_value: 0.0,
+				max_value: 8000.0,
+				smoothing: true,
+				interval_ms: 0,
+				// The Eva gauges blink past their limit on the wall clock, which
+				// two instances drawn one after the other can disagree on.
+				warn_value: Some(1e9),
+				..GaugeConfig::default()
+			};
+			let mut partial = build_screens(
+				&AppConfig {
+					screens: vec![ScreenConfig { gauge: config.clone(), custom_definition_file: None }],
+					..AppConfig::default()
+				},
+				w,
+				h,
+				None,
+			)
+			.remove(0)
+			.unwrap();
+			let mut reference = create_gauge(&config, w, h);
+			let mut grid = (t == GaugeType::Grid).then(|| GridGauge::new(&config, w, h));
+			let mut canvas = Canvas::new(w, h);
+			let mut repainted = 0;
+			for frame in 0..90 {
+				// Up past the limit and back down, with a colour change midway.
+				let v = 8000.0 * (1.0 - ((frame as f32 / 45.0) - 1.0).abs()) * 1.1;
+				partial.update(|_| Some(v));
+				match &mut grid {
+					Some(g) => (0..g.cell_count()).for_each(|i| g.set_cell_value(i, v)),
+					None => reference.set_value(v),
+				}
+				if frame == 60 && t != GaugeType::Grid {
+					if let Screen::Builtin { gauge, .. } = &mut partial {
+						gauge.set_color_hex("#FF8000");
+					}
+					reference.set_color_hex("#FF8000");
+				}
+				partial.add_damage(overlay);
+				let damage = partial.draw(&mut canvas);
+				repainted += damage.area();
+				let mut expected = Canvas::new(w, h);
+				match &mut grid {
+					Some(g) => g.draw(&mut expected),
+					None => reference.draw(&mut expected),
+				}
+				assert!(canvas.pixmap().data() == expected.pixmap().data(), "{t:?} differs at frame {frame}");
+				// Scribble over the overlay area, as the app's overlays do.
+				let r = rect(overlay.x0 as f32, overlay.y0 as f32, overlay.x1 as f32, overlay.y1 as f32).unwrap();
+				canvas.draw_rect(r, &Paint::fill(Rgba::rgb(255, 0, 0)));
+			}
+			if t != GaugeType::TurboXs {
+				assert!(repainted < 90 * (w * h) as usize, "{t:?} never drew less than the full frame");
+			}
+		}
+	}
 }

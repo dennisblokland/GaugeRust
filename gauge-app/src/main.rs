@@ -350,6 +350,9 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
 						}
 						g.draw_with_delta(c, 1.0 / 60.0).area()
 					} else {
+						if force_full {
+							screen.invalidate();
+						}
 						screen.draw(c).area()
 					}
 				});

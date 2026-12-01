@@ -140,13 +140,14 @@ impl Gauge for EvaHoneycombGauge {
 		&mut self.base
 	}
 
-	fn draw(&mut self, canvas: &mut Canvas) {
+	fn background(&mut self) -> Option<&Sprite> {
 		if !self.base.static_cache_valid || self.static_layer.is_none() {
 			self.update_static();
 		}
-		if let Some(s) = &self.static_layer {
-			canvas.draw_sprite(s);
-		}
+		self.static_layer.as_ref()
+	}
+
+	fn draw_foreground(&mut self, canvas: &mut Canvas) {
 		let alarm = self.base.value > self.warn;
 		super::status_line(canvas, self.size.1 as f32, alarm, self.blink.on(0.9));
 		let value = self.base.value;

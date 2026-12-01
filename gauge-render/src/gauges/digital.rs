@@ -88,14 +88,15 @@ impl Gauge for DigitalGauge {
 		&mut self.base
 	}
 
-	fn draw(&mut self, canvas: &mut Canvas) {
-		let (active, inactive) = self.base.colors();
+	fn background(&mut self) -> Option<&Sprite> {
 		if !self.base.static_cache_valid || self.static_layer.is_none() {
 			self.update_static();
 		}
-		if let Some(p) = &self.static_layer {
-			canvas.draw_sprite(p);
-		}
+		self.static_layer.as_ref()
+	}
+
+	fn draw_foreground(&mut self, canvas: &mut Canvas) {
+		let (active, inactive) = self.base.colors();
 		self.value_display.set_value(self.base.value);
 		self.value_display.set_colors(inactive, active);
 		self.value_display.draw(canvas);

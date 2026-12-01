@@ -36,6 +36,7 @@ ROCKNIX: see `rocknix/README.md`. The OS is detected at runtime (`JoystickLayout
 
 - `gauge-app/src/display.rs` — Creates the SDL2 window, streams frames into a texture, uploads only damaged rects
 - `gauge-render/src/gauges/*.rs` — Built-in gauges cache static content as trimmed `Sprite`s and redraw what moves
+- `gauge-render/src/gauges/mod.rs` (`draw_gauge`) — Partial redraw for built-in gauges: a gauge that implements `Gauge::background` (an opaque full-frame sprite) and `Gauge::draw_foreground` only gets the 16×16 tiles its foreground touched last frame and this frame restored and uploaded (`DirtyTiles`, tracked by `Canvas::track_damage`). The foreground must draw through `Canvas` calls, not `pixmap_mut`. TurboXs overrides `draw` and repaints in full
 - `gauge-render/src/gauges/eva/` — The five `Eva*` gauges; `mod.rs` holds their shared palette, screen frame and widgets (segment bars, segmented arcs, hexagons, chips, panels, seven-segment readouts). Kanji come from `text::jp_typeface`, a subset font: add new characters to the subset
 - `gauge-app/src/feed.rs` — `Feed` supplies values from the ECU (`me-ble`) or `Simulator` (`sim.rs`), chosen by `DemoMode` / `--demo`, or by L1 + R1 while the link is down (`Feed::switch_to_demo` stops the link on its own thread, because dropping `BleLink` can block for seconds)
 - SDL can only be initialised on one thread, so a second `#[test]` that opens a `Display` silently skips. Add SDL scenarios to `game_loop_navigates_resets_and_exits` in `gauge-app/src/app.rs`
