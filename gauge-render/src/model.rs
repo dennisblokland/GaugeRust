@@ -420,12 +420,7 @@ element!(
 
 element!(
 	/// Multi-frame image whose frame is picked by the value.
-	GifElement {
-		image_path: String = String::new(),
-		width: f32 = 100.0,
-		height: f32 = 100.0,
-		rotation: f32 = 0.0,
-	}
+	GifElement { image_path: String = String::new(), width: f32 = 100.0, height: f32 = 100.0, rotation: f32 = 0.0 }
 );
 
 element!(
