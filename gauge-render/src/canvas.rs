@@ -16,6 +16,7 @@ pub use tiny_skia::{LineCap, LineJoin};
 use crate::blur::gaussian_blur_a8;
 use crate::color::Rgba;
 use crate::composite::{copy_rows, opaque_bounds, src_over, src_over_color_rows, IRect, Upscaler};
+use crate::dirty::DirtyTiles;
 use crate::text::{TextAlign, Typeface};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +147,8 @@ pub struct Canvas {
 	/// Bounds-only mode: draw calls just accumulate `recorded`.
 	recording: bool,
 	recorded: Option<IRect>,
+	/// Tiles drawn into since [`Canvas::track_damage`], if tracking.
+	tracked: Option<DirtyTiles>,
 }
 
 /// Integer offset when `ts` is a pure whole-pixel translation.
@@ -512,6 +515,15 @@ impl Sprite {
 		Some(IRect { x0: self.x, y0: self.y, x1: self.x + p.width() as i32, y1: self.y + p.height() as i32 })
 	}
 
+	/// True when the sprite is opaque and covers exactly a `width`×`height`
+	/// frame, so copying part of it restores that part of the frame.
+	pub fn covers_frame(&self, width: u32, height: u32) -> bool {
+		self.opaque
+			&& self.x == 0
+			&& self.y == 0
+			&& self.pixmap.as_ref().is_some_and(|p| p.width() == width && p.height() == height)
+	}
+
 	/// Renders `draw` onto a transparent `width`×`height` canvas and trims it.
 	pub fn render(width: u32, height: u32, draw: impl FnOnce(&mut Canvas)) -> Self {
 		let mut c = Canvas::new(width, height);
@@ -537,6 +549,7 @@ impl Canvas {
 			origin: (0, 0),
 			recording: false,
 			recorded: None,
+			tracked: None,
 		}
 	}
 
@@ -553,6 +566,18 @@ impl Canvas {
 	/// Device bounds accumulated by a [`Canvas::recorder`].
 	pub fn recorded(&self) -> Option<IRect> {
 		self.recorded
+	}
+
+	/// Starts recording which tiles of the frame the following draw calls
+	/// touch (conservatively, like [`Canvas::recorder`]), while still drawing.
+	/// Writes through [`Canvas::pixmap_mut`] are not seen.
+	pub fn track_damage(&mut self) {
+		self.tracked = Some(DirtyTiles::new(self.width(), self.height()));
+	}
+
+	/// Stops tracking and returns the tiles drawn into since [`Canvas::track_damage`].
+	pub fn take_damage(&mut self) -> Option<DirtyTiles> {
+		self.tracked.take()
 	}
 
 	/// Declares where this canvas's pixel (0, 0) sits on the full frame, for
@@ -578,6 +603,9 @@ impl Canvas {
 	/// Replaces the pixels at (`x`, `y`) with `src` (no blending, no
 	/// transform), e.g. to paste a separately rendered tile.
 	pub fn replace_pixels(&mut self, src: &Pixmap, x: i32, y: i32) {
+		if let Some(t) = &mut self.tracked {
+			t.add(IRect { x0: x, y0: y, x1: x + src.width() as i32, y1: y + src.height() as i32 });
+		}
 		copy_rows(&mut self.base, src.data(), src.width() as usize * 4, src.width(), src.height(), x, y);
 	}
 
@@ -660,6 +688,9 @@ impl Canvas {
 		if self.recording {
 			self.recorded = Some(self.recorded.map_or(r, |d| d.union(r)));
 		}
+		if let Some(t) = &mut self.tracked {
+			t.add(r);
+		}
 		if let Some(layer) = self.layers.last_mut() {
 			layer.dirty = Some(layer.dirty.map_or(r, |d| d.union(r)));
 		}
@@ -667,7 +698,7 @@ impl Canvas {
 
 	/// Marks the device bounds of a user-space rect, grown by `pad`.
 	fn mark_dirty_user(&mut self, l: f32, t: f32, r: f32, b: f32, pad: f32) {
-		if self.layers.is_empty() && !self.recording {
+		if self.layers.is_empty() && !self.recording && self.tracked.is_none() {
 			return;
 		}
 		let mut pts = [
@@ -769,7 +800,7 @@ impl Canvas {
 			self.draw_blurred(path, paint, blur);
 			return;
 		}
-		if !self.layers.is_empty() || self.recording {
+		if !self.layers.is_empty() || self.recording || self.tracked.is_some() {
 			let b = path.bounds();
 			let pad = match paint.style {
 				PaintStyle::Fill => 0.0,
@@ -1014,6 +1045,21 @@ impl Canvas {
 				target.draw_pixmap(x, y, p.as_ref(), &PixmapPaint::default(), state.transform, state.clip.as_deref())
 			}
 		}
+	}
+
+	/// Copies area `r` of a sprite that [covers the frame](Sprite::covers_frame)
+	/// onto the base layer, replacing what is there (no blending, transform or
+	/// clip). Used to erase a gauge's moving parts before redrawing them.
+	pub fn restore_from(&mut self, sprite: &Sprite, r: IRect) {
+		let Some(p) = &sprite.pixmap else {
+			return;
+		};
+		let Some(r) = r.clamp_to(p.width().min(self.base.width()), p.height().min(self.base.height())) else {
+			return;
+		};
+		let stride = p.width() as usize * 4;
+		let start = r.y0 as usize * stride + r.x0 as usize * 4;
+		copy_rows(&mut self.base, &p.data()[start..], stride, r.width() as u32, r.height() as u32, r.x0, r.y0);
 	}
 
 	/// Blits a same-scale pixmap at an integer offset (used for static caches).

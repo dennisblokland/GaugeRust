@@ -501,10 +501,12 @@ mod tests {
 		press(&mut editor, &mut config, &[K::A_DOWN]);
 		assert_eq!(editor.page, Page::GaugeEdit);
 
-		// Type: Bar -> Circular -> Bar -> (wraps back) TurboXs -> Custom.
+		// Type: Bar -> Circular -> Bar -> (wraps back) EvaGear -> ... -> TurboXs -> Custom.
 		press(&mut editor, &mut config, &[K::RIGHT]);
 		assert_eq!(config.screens[1].gauge.gauge_type, GaugeType::Circular);
 		press(&mut editor, &mut config, &[K::LEFT, K::LEFT]);
+		assert_eq!(config.screens[1].gauge.gauge_type, GaugeType::EvaGear);
+		press(&mut editor, &mut config, &[K::LEFT; 5]);
 		assert_eq!(config.screens[1].gauge.gauge_type, GaugeType::TurboXs);
 		press(&mut editor, &mut config, &[K::LEFT]);
 		assert_eq!(config.screens[1].gauge.gauge_type, GaugeType::Custom);

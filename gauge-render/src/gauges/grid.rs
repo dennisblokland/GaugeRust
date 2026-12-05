@@ -89,13 +89,14 @@ impl Gauge for GridGauge {
 		&mut self.base
 	}
 
-	fn draw(&mut self, canvas: &mut Canvas) {
+	fn background(&mut self) -> Option<&Sprite> {
 		if !self.base.static_cache_valid || self.static_layer.is_none() {
 			self.update_static();
 		}
-		if let Some(p) = &self.static_layer {
-			canvas.draw_sprite(p);
-		}
+		self.static_layer.as_ref()
+	}
+
+	fn draw_foreground(&mut self, canvas: &mut Canvas) {
 		let (cell_w, cell_h) = self.cell_size();
 		let value_size = cell_h * 0.35;
 		let race = typeface("Race Sport");

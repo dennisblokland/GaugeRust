@@ -126,7 +126,7 @@ ms/frame. A run before the GPU mode existed gave the same picture for the old re
   - `target-cpu=cortex-a53`.
   - Hand-written NEON intrinsics for the colour blend (`umull` + `raddhn` for the exact divide by 255): 8.9 ns/pixel, the same as the compiler's version. A packed-RGBA variant that avoids `ld4`/`st4` was slower (9.7 ns).
 - **What's left:**
-  - Every built-in screen copies its full-frame static background each frame, about 1.1 ms (1.2 MB at roughly DRAM speed). That's most of Grid's 3 ms. Avoiding it needs damage tracking for the built-in gauges.
+  - Every built-in screen copies its full-frame static background each frame, about 1.1 ms (1.2 MB at roughly DRAM speed). That's most of Grid's 3 ms. Avoiding it needs damage tracking for the built-in gauges. *(Since done, except for TurboXs: see section 7.)*
   - Histogram's remaining cost is blending 50 overlapping glows, which can't be merged without changing the rounding. The bench uses `"IntervalMs": 0`, so the bars are rebuilt every frame. With the default of 1000 ms (the editor allows 100 ms at least), they're rebuilt at most a few times per second.
   - The custom renderer spawns its scoped threads every frame, which costs about 3 % on the device.
 
@@ -158,6 +158,28 @@ ms/frame. TurboXs wasn't run on ROCKNIX.
   | `GPU_FLOOR=1` | 600 MHz | 60.01, 60.01, 59.99 | 35.3, 23.4, 23.1 ms | 1 |
 
   So it's off by default on ROCKNIX. This result doesn't carry over to C#, which draws through the GPU (section 5). C# has the same `GPU_FLOOR` setting there, and its effect on C# frame rate hasn't been compared.
+
+## 7. Partial redraw for built-in gauges
+
+Built-in gauges other than TurboXs now restore and upload only the 16×16 tiles their moving parts covered last frame and cover now, instead of copying and uploading the full 640×480 frame. Frames are byte-identical to full repaints (`partial_redraw_matches_full_repaint`). Cloud VM (4 vCPU x86), new data every frame, median of 3 runs, ms/frame; `--full` still forces full repaints.
+
+| Screen | Full repaint | Partial | Change | Repainted |
+|---|---:|---:|---:|---:|
+| Circular | 1.129 | 1.146 | +2 % | 90 % |
+| Needle | 0.326 | 0.263 | −19 % | 27 % |
+| Sweep | 0.728 | 0.709 | −3 % | 63 % |
+| Bar | 0.423 | 0.392 | −7 % | 44 % |
+| Digital | 0.458 | 0.383 | −16 % | 20 % |
+| MinMax | 0.621 | 0.599 | −4 % | 44 % |
+| Histogram | 1.385 | 1.354 | −2 % | 59 % |
+| Grid | 0.373 | 0.293 | −21 % | 20 % |
+| EvaDial | 0.596 | 0.559 | −6 % | 24 % |
+| EvaHoneycomb | 0.410 | 0.333 | −19 % | 11 % |
+| EvaReadout | 0.822 | 0.710 | −14 % | 30 % |
+| EvaWarning | 0.978 | 0.902 | −8 % | 45 % |
+| EvaGear | 0.395 | 0.356 | −10 % | 22 % |
+
+The x86 VM copies a frame in well under 0.1 ms, so this understates the device, where the copy was about 1.1 ms (section 5) and scales with the repainted share. The bench also doesn't time the SDL texture upload in the app, which shrinks by the same share. Not yet measured on the RG35XX.
 
 ## Caveats
 

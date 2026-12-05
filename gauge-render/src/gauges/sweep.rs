@@ -129,18 +129,19 @@ impl Gauge for SweepGauge {
 		&mut self.base
 	}
 
-	fn draw(&mut self, canvas: &mut Canvas) {
+	fn background(&mut self) -> Option<&Sprite> {
+		if !self.base.static_cache_valid || self.static_layer.is_none() {
+			self.update_static();
+		}
+		self.static_layer.as_ref()
+	}
+
+	fn draw_foreground(&mut self, canvas: &mut Canvas) {
 		let (active, inactive) = self.base.colors();
 		if self.smoothing {
 			self.current_value += (self.base.value - self.current_value) * 0.1;
 		} else {
 			self.current_value = self.base.value;
-		}
-		if !self.base.static_cache_valid || self.static_layer.is_none() {
-			self.update_static();
-		}
-		if let Some(p) = &self.static_layer {
-			canvas.draw_sprite(p);
 		}
 
 		let pct = self.base.fraction(self.current_value);
